@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>User Journey Timeline</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --muted:#6b7686; --line:#e3e7ee; --accent:#2f6fed; --err:#d93a3a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--card); border-bottom:1px solid var(--line); padding:14px 20px; display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; }
+  header h1 { font-size:17px; margin:0 12px 0 0; align-self:center; }
+  label { display:flex; flex-direction:column; font-size:12px; color:var(--muted); gap:3px; }
+  input { font:inherit; padding:7px 9px; border:1px solid var(--line); border-radius:6px; color:var(--ink); }
+  input#uuid { width:340px; } input#win { width:140px; }
+  button { font:inherit; padding:8px 16px; border:0; border-radius:6px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.55; cursor:default; }
+  main { padding:16px 20px 40px; }
+  #loader { display:none; align-items:center; gap:16px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:18px 20px; margin-bottom:14px; }
+  #loader.on { display:flex; }
+  .spin { width:30px; height:30px; flex:none; border:3px solid #dbe4fb; border-top-color:var(--accent); border-radius:50%; animation:sp .8s linear infinite; }
+  @keyframes sp { to { transform:rotate(360deg); } }
+  #loader .lt { flex:1; min-width:0; }
+  #lmsg { font-weight:600; } #lsub { color:var(--muted); font-size:12px; margin-top:2px; }
+  .pbar { height:6px; background:#e9eef9; border-radius:3px; margin-top:9px; overflow:hidden; }
+  .pbar i { display:block; height:100%; width:30%; background:var(--accent); border-radius:3px; }
+  .pbar i.ind { animation:ind 1.3s ease-in-out infinite; }
+  @keyframes ind { 0% { margin-left:-30%; } 100% { margin-left:100%; } }
+  #lel { color:var(--muted); font-variant-numeric:tabular-nums; font-size:13px; flex:none; }
+  .logload { display:flex; align-items:center; gap:10px; padding:18px; color:var(--muted); justify-content:center; }
+  .logload .spin { width:18px; height:18px; border-width:2px; }
+  #status { color:var(--muted); margin:2px 0 12px; min-height:20px; }
+  #status.error { color:var(--err); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  #legend { display:flex; flex-wrap:wrap; gap:6px 14px; margin-bottom:12px; }
+  .chip { display:flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; user-select:none; padding:2px 6px; border-radius:10px; }
+  .chip.off { opacity:.35; text-decoration:line-through; }
+  .chip i { width:11px; height:11px; border-radius:3px; display:inline-block; }
+  /* timeline */
+  #toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
+  #toolbar button { background:#fff; color:var(--ink); border:1px solid var(--line); padding:5px 11px; font-size:12px; }
+  #toolbar button:hover { border-color:var(--accent); color:var(--accent); }
+  #range { font-size:12px; color:var(--muted); margin-left:6px; }
+  #hint { font-size:12px; color:var(--muted); margin-left:auto; }
+  #chart { overflow-x:auto; }
+  .tl { position:relative; min-width:900px; user-select:none; }
+  .rowx { display:grid; grid-template-columns:92px 270px 1fr; }
+  .axis .ticks { position:relative; height:26px; border-bottom:1px solid #c9d0db; }
+  .axis .ticks span { position:absolute; bottom:4px; transform:translateX(-50%); font-size:11px; color:var(--muted); white-space:nowrap; }
+  .axis .hd { font-size:11px; color:var(--muted); align-self:end; padding:0 8px 4px 0; text-align:right; }
+  .dcell { font-weight:600; font-size:13px; padding:6px 10px 0 0; text-align:right; }
+  .lname { font-size:12px; padding:0 8px; display:flex; align-items:center; gap:6px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; border-right:1px solid var(--line); }
+  .lname i { width:9px; height:9px; border-radius:2px; flex:none; }
+  .lname span { overflow:hidden; text-overflow:ellipsis; }
+  .lane-row .dcell, .lane-row .lname, .lane-row .ltrack { border-bottom:1px solid #f0f2f6; }
+  .lane-row.first .dcell, .lane-row.first .lname, .lane-row.first .ltrack { border-top:2px solid #c9d0db; }
+  .ltrack { position:relative; cursor:crosshair; }
+  .grid { position:absolute; left:362px; right:0; top:26px; bottom:0; pointer-events:none; }
+  .gl { position:absolute; top:0; bottom:0; width:1px; background:#e6eaf0; }
+  .sel { position:absolute; top:0; bottom:0; background:rgba(47,111,237,.15); border:1px solid var(--accent); display:none; }
+  .bar { position:absolute; height:14px; min-width:3px; border-radius:3px; cursor:pointer; z-index:2; }
+  .bar:hover { outline:2px solid var(--ink); z-index:3; }
+  .bar.err { box-shadow: inset 0 -3px 0 var(--err); }
+  .created { position:absolute; top:0; bottom:0; width:2px; background:var(--ink); z-index:1; opacity:.8; pointer-events:none; }
+  .createdlab { position:absolute; top:-1px; font-size:10px; background:var(--ink); color:#fff; padding:0 4px; border-radius:2px; z-index:4; white-space:nowrap; transform:translateX(-50%); pointer-events:none; }
+  #tip { position:fixed; pointer-events:none; background:#1c2430; color:#fff; padding:8px 10px; border-radius:6px; font-size:12px; display:none; z-index:50; max-width:420px; }
+  #tip b { color:#fff; } #tip div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* logs panel */
+  #panel { margin-top:16px; display:none; }
+  #panel h2 { font-size:15px; margin:0 0 4px; }
+  #panel .meta { color:var(--muted); font-size:12px; margin-bottom:8px; word-break:break-all; }
+  #logs { max-height:460px; overflow:auto; border:1px solid var(--line); border-radius:6px; font:12px/1.45 ui-monospace, Menlo, Consolas, monospace; background:#fbfcfd; }
+  .ll { display:grid; grid-template-columns:200px 56px 1fr; gap:8px; padding:3px 8px; border-bottom:1px solid #eef1f5; }
+  .ll .t { color:var(--muted); } .ll .m { white-space:pre-wrap; word-break:break-word; }
+  .ll .lv-ERROR { color:var(--err); font-weight:700; } .ll .lv-WARN { color:#b7791f; font-weight:700; }
+  #more { margin-top:8px; background:#fff; color:var(--accent); border:1px solid var(--accent); }
+  #panelHead { display:flex; align-items:flex-start; gap:10px; }
+  #panelHead > div { flex:1; min-width:0; }
+  #expand { background:#fff; color:var(--ink); border:1px solid var(--line); padding:6px 8px; line-height:0; flex:none; }
+  #expand:hover { border-color:var(--accent); color:var(--accent); }
+  #expand svg { width:18px; height:18px; }
+  #expand .ico-collapse { display:none; }
+  #panel.full { position:fixed; inset:12px; z-index:100; margin:0; display:flex !important; flex-direction:column; box-shadow:0 0 0 100vmax rgba(20,28,40,.55), 0 10px 40px rgba(0,0,0,.35); }
+  #panel.full #logs { flex:1; max-height:none; min-height:0; }
+  #panel.full #expand .ico-expand { display:none; }
+  #panel.full #expand .ico-collapse { display:block; }
+  .empty { color:var(--muted); padding:20px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>User Journey Timeline</h1>
+  <label>User UUID <input id="uuid" placeholder="b06155b1-f2c3-4234-bf1a-94fe2a196b9c" autofocus></label>
+  <label>Window hours (optional) <input id="win" type="number" min="1" max="720" placeholder="server default"></label>
+  <button id="go">Load timeline</button>
+</header>
+<main>
+  <div id="loader">
+    <div class="spin"></div>
+    <div class="lt"><div id="lmsg">Starting…</div><div id="lsub">Downloading and searching logs can take a minute the first time for a user. Later lookups are much faster.</div>
+      <div class="pbar"><i id="lfill" class="ind"></i></div></div>
+    <div id="lel">0s</div>
+  </div>
+  <div id="status"></div>
+  <div class="card" id="chartCard" style="display:none">
+    <div id="legend"></div>
+    <div id="toolbar">
+      <button id="bFit">Fit to data</button><button id="bIn">Zoom in +</button><button id="bOut">Zoom out −</button><button id="bDay">Full day (24h)</button>
+      <span id="range"></span><span id="hint">Zoom: drag a range · Ctrl/Cmd + scroll · + / − keys · double-click to reset</span>
+    </div>
+    <div id="chart"></div>
+  </div>
+  <div class="card" id="panel">
+    <div id="panelHead">
+      <div><h2 id="pTitle"></h2><div class="meta" id="pMeta"></div></div>
+      <button id="expand" title="Expand to full screen (Esc to close)" aria-label="Expand logs">
+        <svg class="ico-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+        <svg class="ico-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+      </button>
+    </div>
+    <div id="logs"></div>
+    <button id="more" style="display:none">Load more</button>
+  </div>
+</main>
+<div id="tip"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const DAY = 86400000;
+let EXECS = [], CREATED = null, UUID = "", WIN = "", hidden = new Set(), colors = {};
+
+function colorFor(svc) {
+  if (!colors[svc]) { const i = Object.keys(colors).length; colors[svc] = `hsl(${(i * 137.5) % 360} 62% 48%)`; }
+  return colors[svc];
+}
+const pad = n => String(n).padStart(2, "0");
+const dayKey = ms => { const d = new Date(ms); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth()+1)}-${pad(d.getUTCDate())}`; };
+const dayStart = key => Date.parse(key + "T00:00:00Z");
+const hhmmss = ms => { const d = new Date(ms); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}.${String(d.getUTCMilliseconds()).padStart(3,"0")}`; };
+const fmtDur = ms => ms < 1000 ? ms + " ms" : ms < 60000 ? (ms/1000).toFixed(2) + " s" : (ms/60000).toFixed(1) + " min";
+
+async function api(path) {
+  const r = await fetch(path);
+  if (!r.ok) { let d = r.statusText; try { d = (await r.json()).detail || d; } catch {} throw new Error(`${r.status}: ${d}`); }
+  return r.json();
+}
+let lt0 = 0, lTimer = null, pTimer = null;
+function startLoader(uuid) {
+  lt0 = Date.now(); $("loader").classList.add("on"); $("lmsg").textContent = "Starting…"; $("lel").textContent = "0s";
+  $("lfill").className = "ind"; $("lfill").style.width = "30%";
+  lTimer = setInterval(() => { const sec = Math.floor((Date.now() - lt0) / 1000); $("lel").textContent = sec < 60 ? sec + "s" : `${Math.floor(sec/60)}m ${sec%60}s`; }, 500);
+  const poll = async () => {
+    try {
+      const p = await (await fetch(`/api/users/${encodeURIComponent(uuid)}/progress`)).json();
+      if (p.message) $("lmsg").textContent = p.message;
+      if (p.total) { $("lfill").className = ""; $("lfill").style.width = Math.round(p.done / p.total * 100) + "%"; }
+      else { $("lfill").className = "ind"; $("lfill").style.width = "30%"; }
+    } catch {}
+    pTimer = setTimeout(poll, 600);
+  };
+  poll();
+}
+function stopLoader() { clearInterval(lTimer); clearTimeout(pTimer); $("loader").classList.remove("on"); }
+function setStatus(msg, err) { $("status").textContent = msg; $("status").className = err ? "error" : ""; }
+
+async function load() {
+  UUID = $("uuid").value.trim(); WIN = $("win").value.trim();
+  if (!UUID) return setStatus("Enter a user UUID.", true);
+  const q = WIN ? `?window_hours=${encodeURIComponent(WIN)}` : "";
+  $("go").disabled = true; setFull(false); $("panel").style.display = "none"; $("chartCard").style.display = "none";
+  setStatus(""); startLoader(UUID);
+  try {
+    const [execs, tl] = await Promise.all([
+      api(`/api/users/${encodeURIComponent(UUID)}/executions${q}`),
+      api(`/api/users/${encodeURIComponent(UUID)}/timeline${q}`),
+    ]);
+    EXECS = execs.map(e => ({ ...e, s: Date.parse(e.startTimestamp), e: Date.parse(e.endTimestamp) }));
+    CREATED = Date.parse(tl.created_on);
+    hidden = new Set(); colors = {}; fitDomain();
+    history.replaceState(null, "", `?uuid=${UUID}${WIN ? "&window=" + WIN : ""}`);
+    setStatus(`createdOn ${tl.created_on.replace("+00:00", "Z")} · window ${tl.window_hours}h · ${EXECS.length} executions · ${tl.services.length} services · ${tl.total_logs} log lines (times shown in UTC)`);
+    render();
+  } catch (e) { setStatus(e.message, true); }
+  finally { stopLoader(); $("go").disabled = false; }
+}
+
+/* ---------- timeline (x = time of day, y = dates → service lanes) ---------- */
+let dom = [0, DAY];                       // visible window, ms since 00:00 UTC
+const BAR_H = 16, PAD = 6;
+
+function niceStep(span) {
+  const steps = [1,2,5,10,15,30].map(x => x*1000).concat([1,2,5,10,15,30].map(x => x*60000), [1,2,3,6].map(x => x*3600000));
+  return steps.find(st => span / st <= 12) || 6*3600000;
+}
+function fmtTick(ms, step) {
+  const h = Math.floor(ms/3600000), m = Math.floor(ms%3600000/60000), sec = Math.floor(ms%60000/1000);
+  return step >= 60000 ? `${pad(h)}:${pad(m)}` : `${pad(h)}:${pad(m)}:${pad(sec)}`;
+}
+function segments(e) {                     // split an execution at UTC midnight -> [{day, a, b}] (ms in day)
+  const out = [];
+  for (let d = dayStart(dayKey(e.s)); d <= dayStart(dayKey(e.e)); d += DAY)
+    out.push({ day: dayKey(d), a: Math.max(e.s, d) - d, b: Math.min(e.e, d + DAY) - d, e });
+  return out;
+}
+function fitDomain() {
+  let lo = Infinity, hi = -Infinity;
+  for (const e of EXECS) for (const g of segments(e)) { lo = Math.min(lo, g.a); hi = Math.max(hi, g.b); }
+  const c = CREATED - dayStart(dayKey(CREATED));
+  lo = Math.min(lo, c); hi = Math.max(hi, c);
+  if (hi - lo < 60000) { lo -= 30000; hi += 30000; }
+  const pd = (hi - lo) * 0.06;
+  dom = [Math.max(0, lo - pd), Math.min(DAY, hi + pd)];
+}
+function setDom(a, b) {
+  const minSpan = 2000; a = Math.max(0, a); b = Math.min(DAY, b);
+  if (b - a < minSpan) { const m = (a + b) / 2; a = m - minSpan/2; b = m + minSpan/2; }
+  dom = [Math.max(0, a), Math.min(DAY, b)]; render();
+}
+const pct = ms => (ms - dom[0]) / (dom[1] - dom[0]) * 100;
+
+function render() {
+  if (!EXECS.length) { $("chartCard").style.display = "block"; $("legend").innerHTML = ""; $("toolbar").style.display = "none"; $("chart").innerHTML = '<div class="empty">No logs found for this user in the window.</div>'; return; }
+  $("toolbar").style.display = "flex";
+  // services in the order they first ran = the user's journey
+  const order = []; [...EXECS].sort((x, y) => x.s - y.s).forEach(e => { if (!order.includes(e.service)) order.push(e.service); });
+  order.forEach(colorFor);
+  $("legend").innerHTML = "";
+  for (const sv of order) {
+    const c = document.createElement("div");
+    c.className = "chip" + (hidden.has(sv) ? " off" : "");
+    c.innerHTML = `<i style="background:${colorFor(sv)}"></i>${sv}`;
+    c.onclick = () => { hidden.has(sv) ? hidden.delete(sv) : hidden.add(sv); render(); };
+    $("legend").appendChild(c);
+  }
+  $("range").textContent = `Showing ${fmtTick(dom[0], 1)}–${fmtTick(dom[1], 1)} UTC (${fmtDur(dom[1]-dom[0])})`;
+
+  const vis = EXECS.filter(e => !hidden.has(e.service));
+  const all = [CREATED, ...EXECS.map(e => e.s), ...EXECS.map(e => e.e)];
+  const days = [];
+  for (let d = dayStart(dayKey(Math.min(...all))); d <= dayStart(dayKey(Math.max(...all))); d += DAY) days.push(dayKey(d));
+
+  const step = niceStep(dom[1] - dom[0]);
+  let ticks = "", grid = "";
+  for (let t = Math.ceil(dom[0] / step) * step; t <= dom[1]; t += step) {
+    ticks += `<span style="left:${pct(t)}%">${fmtTick(t, step)}</span>`;
+    grid += `<div class="gl" style="left:${pct(t)}%"></div>`;
+  }
+  let html = `<div class="tl"><div class="rowx axis"><div class="hd">Date (UTC)</div><div class="hd" style="text-align:left">Service</div><div class="ticks">${ticks}</div></div>`;
+  html += `<div class="grid">${grid}<div class="sel" id="sel"></div></div>`;
+
+  const segs = vis.flatMap(segments);
+  for (const day of days) {
+    const lanes = order.filter(sv => segs.some(g => g.day === day && g.e.service === sv));
+    const c = CREATED - dayStart(day), hasC = c >= dom[0] && c <= dom[1] && dayKey(CREATED) === day;
+    if (!lanes.length) {
+      html += `<div class="rowx lane-row first"><div class="dcell">${day}</div><div class="lname" style="color:var(--muted)">no executions</div><div class="ltrack" style="height:28px">${hasC ? `<div class="created" style="left:${pct(c)}%"></div>` : ""}</div></div>`;
+      continue;
+    }
+    lanes.forEach((sv, li) => {
+      const bars = segs.filter(g => g.day === day && g.e.service === sv && g.b >= dom[0] && g.a <= dom[1]).sort((x, y) => x.a - y.a);
+      const rowsEnd = [], gap = (dom[1] - dom[0]) / 500;               // pack overlapping runs into sub-rows
+      const placed = bars.map(g => { let r = rowsEnd.findIndex(end => g.a > end + gap); if (r < 0) r = rowsEnd.push(0) - 1; rowsEnd[r] = g.b; return { g, r }; });
+      const h = Math.max(1, rowsEnd.length) * (BAR_H + 3) + PAD * 2;
+      let bh = "";
+      for (const { g, r } of placed) {
+        const l = Math.max(0, pct(g.a)), rr = Math.min(100, pct(g.b));
+        bh += `<div class="bar${g.e.hasErrors ? " err" : ""}" data-i="${EXECS.indexOf(g.e)}" style="left:${l}%;width:${Math.max(rr - l, 0)}%;top:${PAD + r * (BAR_H + 3)}px;background:${colorFor(sv)}"></div>`;
+      }
+      if (hasC && li === 0) bh += `<div class="created" style="left:${pct(c)}%"></div><div class="createdlab" style="left:${pct(c)}%">createdOn ${hhmmss(CREATED).slice(0, 8)}</div>`;
+      else if (hasC) bh += `<div class="created" style="left:${pct(c)}%"></div>`;
+      html += `<div class="rowx lane-row${li === 0 ? " first" : ""}"><div class="dcell">${li === 0 ? day : ""}</div><div class="lname" title="${sv}"><i style="background:${colorFor(sv)}"></i><span>${sv}</span></div><div class="ltrack" style="height:${h}px">${bh}</div></div>`;
+    });
+  }
+  html += "</div>";
+  $("chart").innerHTML = html;
+  $("chartCard").style.display = "block";
+}
+
+/* drag-to-zoom */
+let brush = null;
+$("chart").addEventListener("mousedown", ev => {
+  const tr = ev.target.closest(".ltrack"); if (!tr || ev.target.closest(".bar") || ev.button) return;
+  const g = $("chart").querySelector(".grid").getBoundingClientRect();
+  brush = { x0: ev.clientX, g };
+});
+addEventListener("mousemove", ev => {
+  if (!brush) return;
+  const sel = $("sel"); if (!sel) return;
+  const x0 = Math.min(brush.x0, ev.clientX) - brush.g.left, x1 = Math.max(brush.x0, ev.clientX) - brush.g.left;
+  sel.style.display = "block"; sel.style.left = Math.max(0, x0) + "px"; sel.style.width = Math.min(brush.g.width, x1) - Math.max(0, x0) + "px";
+});
+addEventListener("mouseup", ev => {
+  if (!brush) return;
+  const { x0, g } = brush; brush = null;
+  if (Math.abs(ev.clientX - x0) < 6) return render();
+  const f = x => Math.min(1, Math.max(0, (x - g.left) / g.width));
+  const a = dom[0] + Math.min(f(x0), f(ev.clientX)) * (dom[1] - dom[0]);
+  const b = dom[0] + Math.max(f(x0), f(ev.clientX)) * (dom[1] - dom[0]);
+  setDom(a, b);
+});
+$("chart").addEventListener("dblclick", ev => { if (!ev.target.closest(".bar")) { fitDomain(); render(); } });
+/* wheel / pinch zoom centred on the cursor (Ctrl/Cmd + scroll, or trackpad pinch), keyboard + / - */
+$("chart").addEventListener("wheel", ev => {
+  if (!(ev.ctrlKey || ev.metaKey) || !$("chart").querySelector(".grid")) return;
+  ev.preventDefault();
+  const g = $("chart").querySelector(".grid").getBoundingClientRect();
+  const f = Math.min(1, Math.max(0, (ev.clientX - g.left) / g.width)), span = dom[1] - dom[0];
+  const ns = span * (ev.deltaY < 0 ? 0.8 : 1.25), at = dom[0] + f * span;
+  setDom(at - f * ns, at + (1 - f) * ns);
+}, { passive: false });
+document.addEventListener("keydown", ev => {
+  if (ev.target.tagName === "INPUT" || !EXECS.length) return;
+  if (ev.key === "+" || ev.key === "=") $("bIn").click(); else if (ev.key === "-") $("bOut").click();
+});
+$("bFit").onclick = () => { fitDomain(); render(); };
+$("bDay").onclick = () => setDom(0, DAY);
+$("bIn").onclick = () => { const m = (dom[0] + dom[1]) / 2, h = (dom[1] - dom[0]) / 4; setDom(m - h, m + h); };
+$("bOut").onclick = () => { const m = (dom[0] + dom[1]) / 2, h = (dom[1] - dom[0]); setDom(m - h, m + h); };
+
+/* tooltip + click */
+const tip = $("tip");
+$("chart").addEventListener("mousemove", ev => {
+  const bar = ev.target.closest(".bar");
+  if (!bar) { tip.style.display = "none"; return; }
+  const e = EXECS[+bar.dataset.i];
+  tip.innerHTML = `<b>${e.service}</b><div>${hhmmss(e.s)} → ${hhmmss(e.e)} UTC</div><div>Time taken: ${fmtDur(e.timeTaken)}</div>
+    <div>${e.logCount} log lines${e.hasErrors ? " · has ERRORS" : ""}</div><div>pod: ${e.pod || "-"}</div>
+    ${e.traceId ? `<div>trace: ${e.traceId}</div>` : ""}${(e.processedFiles||[]).map(f => `<div>file: ${f.split("/").pop()}</div>`).join("")}<div style="opacity:.7">click to view logs</div>`;
+  tip.style.display = "block";
+  tip.style.left = Math.min(ev.clientX + 14, innerWidth - 440) + "px"; tip.style.top = (ev.clientY + 14) + "px";
+});
+$("chart").addEventListener("mouseleave", () => tip.style.display = "none");
+$("chart").addEventListener("click", ev => { const b = ev.target.closest(".bar"); if (b) openLogs(EXECS[+b.dataset.i]); });
+
+/* logs panel */
+let cur = null, offset = 0; const PAGE = 500;
+function openLogs(e) {
+  cur = e; offset = 0; $("logs").innerHTML = "";
+  $("panel").style.display = "block";
+  $("pTitle").textContent = `${e.service} — ${hhmmss(e.s)} → ${hhmmss(e.e)} UTC (${fmtDur(e.timeTaken)})`;
+  const files = (e.processedFiles || []).length ? `Processed file(s): ${e.processedFiles.join(", ")}\n` : "";
+  $("pMeta").innerText = `${files}Log files: ${(e.logFiles || []).join(", ")}`;
+  $("panel").scrollIntoView({ behavior: "smooth" });
+  loadMore();
+}
+async function loadMore() {
+  const e = cur; $("more").disabled = true;
+  const ld = document.createElement("div"); ld.className = "logload"; ld.innerHTML = '<div class="spin"></div>Loading logs…'; $("logs").appendChild(ld);
+  const p = new URLSearchParams({ offset, limit: PAGE, start: new Date(e.s).toISOString(), end: new Date(e.e).toISOString() });
+  if (e.pod) p.set("pod", e.pod); if (e.traceId) p.set("trace_id", e.traceId); if (WIN) p.set("window_hours", WIN);
+  try {
+    const r = await api(`/api/users/${encodeURIComponent(UUID)}/services/${encodeURIComponent(e.service)}/logs?${p}`);
+    if (cur !== e) return;
+    ld.remove();
+    for (const l of r.logs) {
+      const row = document.createElement("div"); row.className = "ll";
+      const t = document.createElement("span"); t.className = "t"; t.textContent = l.timestamp.replace("T", " ").replace("+00:00", "Z");
+      const lv = document.createElement("span"); lv.className = "lv-" + l.level; lv.textContent = l.level || "";
+      const m = document.createElement("span"); m.className = "m"; m.textContent = l.message || l.text;
+      row.append(t, lv, m); $("logs").appendChild(row);
+    }
+    offset += r.logs.length;
+    $("more").style.display = offset < r.total ? "inline-block" : "none";
+    $("more").textContent = `Load more (${offset} / ${r.total})`;
+    if (!r.total) $("logs").innerHTML = '<div class="empty">No log lines.</div>';
+  } catch (err) { ld.remove(); $("logs").innerHTML = `<div class="empty" style="color:var(--err)">${err.message}</div>`; }
+  finally { $("more").disabled = false; }
+}
+function setFull(on) {
+  $("panel").classList.toggle("full", on);
+  document.body.style.overflow = on ? "hidden" : "";
+  $("expand").title = on ? "Back to normal size (Esc)" : "Expand to full screen (Esc to close)";
+  $("expand").setAttribute("aria-label", on ? "Collapse logs" : "Expand logs");
+}
+$("expand").onclick = () => setFull(!$("panel").classList.contains("full"));
+document.addEventListener("keydown", e => { if (e.key === "Escape") setFull(false); });
+$("more").onclick = loadMore;
+$("go").onclick = load;
+document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.tagName === "INPUT") load(); });
+const qs = new URLSearchParams(location.search);
+if (qs.get("uuid")) { $("uuid").value = qs.get("uuid"); $("win").value = qs.get("window") || ""; load(); }
+</script>
+</body>
+</html>
