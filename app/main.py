@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .config import get_settings
 from .gateways import ComponentSelection, select_components
-from .s3_logs import LogLine, fetch_logs
+from .s3_logs import LogLine, cleanup_stale_downloads, fetch_logs
 from .timeline import build_executions, build_timeline, line_to_dict
 from .user_api import UserApiError, UserNotFound, fetch_created_on
 
@@ -17,6 +17,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(nam
 log = logging.getLogger("userjourney.api")
 
 app = FastAPI(title="User Journey Logs")
+
+
+@app.on_event("startup")
+def _startup_cleanup():
+    cleanup_stale_downloads(get_settings())
 
 # (uuid, window_hours) -> (expires_at, created_on, lines, selection)
 _cache: dict[tuple[str, int], tuple[float, datetime, list[LogLine], ComponentSelection]] = {}

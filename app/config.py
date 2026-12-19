@@ -16,17 +16,17 @@ class Settings(BaseSettings):
     aws_profile: str | None = None
     components: str = ""
     # scanned only when the user's gateways say so (see gateways.py)
-    pydisagg_components: str = "pydisagg,pydisaggpriority"
-    nsm_disagg_components: str = ("nsm-disagg-hwk-nonprodqa,nsm-disagg-hwk-nonprodqa-priority,nsm-disagg-nonprodqa,"
-                                  "nsm-disagg-nonprodqa-priority,nsm-disagg-priority-hwk-nonprodqa,"
-                                  "nsm-disagg-priority-nonprodqa")
+    pydisagg_components: str = ""      # set in .env (PYDISAGG_COMPONENTS)
+    nsm_disagg_components: str = ""    # set in .env (NSM_DISAGG_COMPONENTS)
     default_window_hours: int = 24
     max_workers: int = 16
     execution_gap_seconds: int = 300
     # "component:hours,component:hours" -> look this many hours BEFORE createdOn for that component
-    component_lookback_hours: str = "gbUserDataIngester:1,gbUserDataIngesterPriority:1"
+    component_lookback_hours: str = ""  # set in .env (COMPONENT_LOOKBACK_HOURS)
 
-    cache_dir: str = ".cache"
+    # Set to keep downloaded S3 files on disk and reuse them across requests (e.g. ".cache").
+    # Empty = per-request temp dir that is deleted afterwards.
+    cache_dir: str = ""
     result_ttl_seconds: int = 900
 
     @property

@@ -15,5 +15,5 @@ AWS credentials come from the default chain (env vars / `AWS_PROFILE`).
 - `GET /api/users/{uuid}/timeline?window_hours=24` → services with start/end, duration, log/error counts, per-pod spans
 - `GET /api/users/{uuid}/services/{service}/logs?pod=&offset=0&limit=1000` → full logs of that service for the uuid
 
-Results are cached in memory for `RESULT_TTL_SECONDS`, so clicking a service doesn't rescan S3.
+Downloads: with `CACHE_DIR=.cache` in `.env`, S3 files are kept on disk and reused across requests and restarts (each file is downloaded once, even for concurrent users). With `CACHE_DIR=` empty, they go to a per-request system temp dir that is deleted when the request finishes. Parsed results are also cached in memory for `RESULT_TTL_SECONDS`.
 Interactive docs: http://localhost:8000/docs

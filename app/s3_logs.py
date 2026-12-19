@@ -3,6 +3,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -60,25 +62,41 @@ def hour_partitions(start: datetime, end: datetime) -> list[str]:
     return out
 
 
+TEMP_PREFIX = "userjourney-"
+
+
+def cleanup_stale_downloads(settings: Settings) -> None:
+    """Remove leftovers: the old on-disk cache (.cache) and temp dirs of crashed/killed runs."""
+    legacy = Path(".cache")
+    if not settings.cache_dir.strip() and legacy.exists():
+        shutil.rmtree(legacy, ignore_errors=True)
+        log.info("removed old cache directory %s", legacy.resolve())
+    root = Path(tempfile.gettempdir())
+    for d in root.glob(f"{TEMP_PREFIX}*"):
+        if d.is_dir():
+            shutil.rmtree(d, ignore_errors=True)
+            log.info("removed stale temp download dir %s", d)
+
+
 _dl_locks: dict[str, threading.Lock] = {}
 _dl_guard = threading.Lock()
 
 
-def _local_copy(settings: Settings, client, bucket: str, key: str) -> Path:
-    """Download an S3 object to the disk cache exactly once, even when several requests
-    (different users) need the same file at the same time: others wait, then reuse it."""
-    path = Path(settings.cache_dir) / "s3" / bucket / key
+def _download(client, bucket: str, key: str, root: Path) -> Path:
+    """Download one S3 object under `root` exactly once, even when several requests need the
+    same file at the same time (others wait, then reuse it). Atomic: no half-written files."""
+    path = root / bucket / key
     if path.exists():
         return path
     with _dl_guard:
         lock = _dl_locks.setdefault(str(path), threading.Lock())
     with lock:
-        if not path.exists():  # another request may have finished it while we waited
+        if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.part")  # unique temp file
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.part")
             try:
                 client.download_file(bucket, key, str(tmp))
-                tmp.replace(path)  # atomic: readers never see a half-written file
+                tmp.replace(path)
             finally:
                 tmp.unlink(missing_ok=True)
     return path
@@ -149,6 +167,25 @@ def fetch_logs(settings: Settings, uuid: str, start: datetime, end: datetime,
         log.info("example prefix: s3://%s/%scomponent=%s/%s/", bucket, base, comps[0], parts[0])
 
     progress(f"Listing log files in S3 ({len(comps)} services × up to {len(parts)} hourly folders)…")
+    # CACHE_DIR set -> keep files there; empty -> per-request temp dir, deleted afterwards
+    if settings.cache_dir.strip():  # persistent cache shared by all requests
+        workdir = Path(settings.cache_dir) / "s3"
+        log.info("downloading logs into persistent cache %s (kept)", workdir)
+        return _scan(settings, client, bucket, base, uuid, end, end_limit, comps, comp_start, parts_for,
+                     list_keys, workdir, progress)
+    workdir = Path(tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=None))
+    log.info("downloading logs into temporary dir %s (deleted after this request)", workdir)
+    try:
+        return _scan(settings, client, bucket, base, uuid, end, end_limit, comps, comp_start, parts_for,
+                     list_keys, workdir, progress)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+        log.info("deleted temporary dir %s", workdir)
+
+
+def _scan(settings, client, bucket, base, uuid, end, end_limit, comps, comp_start, parts_for,
+          list_keys, workdir, progress) -> list[LogLine]:
+    parts = sorted({p for c in comps for p in parts_for[c]})
     with ThreadPoolExecutor(settings.max_workers) as pool:
         combos = [(c, p) for c in comps for p in parts_for[c]]
         files = [k for ks in pool.map(list_keys, combos) for k in ks]
@@ -162,7 +199,7 @@ def fetch_logs(settings: Settings, uuid: str, start: datetime, end: datetime,
         progress(f"Downloading {n_files} log files from S3…", 0, n_files)
 
         def download(f):
-            path = _local_copy(settings, client, bucket, f[0])
+            path = _download(client, bucket, f[0], workdir)
             with lock:
                 done[0] += 1
                 if done[0] % 5 == 0 or done[0] == n_files:
