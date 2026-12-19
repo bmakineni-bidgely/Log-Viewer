@@ -5,108 +5,148 @@
 <title>User Journey Timeline</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --muted:#6b7686; --line:#e3e7ee; --accent:#2f6fed; --err:#d93a3a; }
-  * { box-sizing: border-box; }
-  body { margin:0; font:14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
-  header { background:var(--card); border-bottom:1px solid var(--line); padding:14px 20px; display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; }
-  header h1 { font-size:17px; margin:0 12px 0 0; align-self:center; }
-  label { display:flex; flex-direction:column; font-size:12px; color:var(--muted); gap:3px; }
-  input { font:inherit; padding:7px 9px; border:1px solid var(--line); border-radius:6px; color:var(--ink); }
-  input#uuid { width:340px; } input#win { width:140px; }
-  button { font:inherit; padding:8px 16px; border:0; border-radius:6px; background:var(--accent); color:#fff; cursor:pointer; }
-  button:disabled { opacity:.55; cursor:default; }
-  main { padding:16px 20px 40px; }
-  #loader { display:none; align-items:center; gap:16px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:18px 20px; margin-bottom:14px; }
+  :root {
+    --bg:#f5f6fa; --card:#ffffff; --ink:#151a27; --muted:#69728a; --line:#e8ebf2; --soft:#f0f2f8;
+    --accent:#5b5bf0; --accent-soft:#ededff; --err:#e5484d; --warn:#c98a04;
+    --logbg:#10131c; --logink:#d7dcec; --logmuted:#7d869e; --logline:#1b2030;
+    --shadow:0 1px 2px rgba(21,26,39,.04), 0 8px 24px -12px rgba(21,26,39,.12);
+    --r:14px;
+  }
+  @media (prefers-color-scheme: dark) { :root {
+    --bg:#0c0f17; --card:#141824; --ink:#e8ebf5; --muted:#8b94ab; --line:#232940; --soft:#1b2033;
+    --accent:#8383ff; --accent-soft:#25274a; --err:#ff6369; --warn:#f0b429;
+    --logbg:#0a0d14; --shadow:0 1px 2px rgba(0,0,0,.3), 0 8px 24px -12px rgba(0,0,0,.5);
+  } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 Inter, -apple-system, "SF Pro Text", "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); -webkit-font-smoothing:antialiased; }
+  .wrap { max-width:1280px; margin:0 auto; padding:0 24px; }
+  header { padding:28px 0 20px; }
+  .brand { display:flex; align-items:center; gap:10px; margin-bottom:16px; }
+  .logo { width:30px; height:30px; border-radius:9px; background:linear-gradient(135deg,var(--accent),#a78bfa); display:grid; place-items:center; color:#fff; }
+  .logo svg { width:17px; height:17px; }
+  header h1 { font-size:17px; font-weight:650; margin:0; letter-spacing:-.01em; }
+  .search { display:flex; flex-wrap:wrap; gap:8px; background:var(--card); border:1px solid var(--line); border-radius:var(--r); padding:8px; box-shadow:var(--shadow); }
+  .search input { font:inherit; color:var(--ink); background:transparent; border:0; outline:0; padding:9px 12px; border-radius:9px; }
+  .search input:focus { background:var(--soft); }
+  input#uuid { flex:1 1 340px; font-family:ui-monospace, Menlo, monospace; font-size:13px; }
+  input#win { width:150px; border-left:1px solid var(--line); border-radius:0 9px 9px 0; }
+  input::placeholder { color:var(--muted); opacity:.7; }
+  button { font:inherit; font-weight:550; cursor:pointer; border:0; border-radius:10px; transition:.15s; }
+  #go { background:var(--accent); color:#fff; padding:9px 22px; }
+  #go:hover { filter:brightness(1.08); } #go:disabled { opacity:.5; cursor:default; }
+  main { padding-bottom:48px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:var(--r); padding:18px; box-shadow:var(--shadow); }
+  #welcome { text-align:center; padding:64px 20px; color:var(--muted); }
+  #welcome b { display:block; color:var(--ink); font-size:16px; margin-bottom:4px; }
+  /* loader */
+  #loader { display:none; align-items:center; gap:16px; margin-bottom:16px; }
   #loader.on { display:flex; }
-  .spin { width:30px; height:30px; flex:none; border:3px solid #dbe4fb; border-top-color:var(--accent); border-radius:50%; animation:sp .8s linear infinite; }
+  .spin { width:28px; height:28px; flex:none; border:3px solid var(--accent-soft); border-top-color:var(--accent); border-radius:50%; animation:sp .8s linear infinite; }
   @keyframes sp { to { transform:rotate(360deg); } }
   #loader .lt { flex:1; min-width:0; }
   #lmsg { font-weight:600; } #lsub { color:var(--muted); font-size:12px; margin-top:2px; }
-  .pbar { height:6px; background:#e9eef9; border-radius:3px; margin-top:9px; overflow:hidden; }
-  .pbar i { display:block; height:100%; width:30%; background:var(--accent); border-radius:3px; }
+  .pbar { height:5px; background:var(--soft); border-radius:3px; margin-top:10px; overflow:hidden; }
+  .pbar i { display:block; height:100%; width:30%; background:var(--accent); border-radius:3px; transition:width .3s; }
   .pbar i.ind { animation:ind 1.3s ease-in-out infinite; }
   @keyframes ind { 0% { margin-left:-30%; } 100% { margin-left:100%; } }
   #lel { color:var(--muted); font-variant-numeric:tabular-nums; font-size:13px; flex:none; }
-  .logload { display:flex; align-items:center; gap:10px; padding:18px; color:var(--muted); justify-content:center; }
-  .logload .spin { width:18px; height:18px; border-width:2px; }
-  #status { color:var(--muted); margin:2px 0 12px; min-height:20px; }
-  #status.error { color:var(--err); }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; }
-  #legend { display:flex; flex-wrap:wrap; gap:6px 14px; margin-bottom:12px; }
-  .chip { display:flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; user-select:none; padding:2px 6px; border-radius:10px; }
-  .chip.off { opacity:.35; text-decoration:line-through; }
-  .chip i { width:11px; height:11px; border-radius:3px; display:inline-block; }
+  .logload { display:flex; align-items:center; gap:10px; padding:18px; color:var(--logmuted); justify-content:center; }
+  .logload .spin { width:16px; height:16px; border-width:2px; border-color:#2a3050; border-top-color:var(--accent); }
+  #status { color:var(--err); margin:0 0 12px; } #status:empty { display:none; }
+  /* summary */
+  #stats { display:none; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:16px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 16px; box-shadow:var(--shadow); }
+  .stat span { display:block; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }
+  .stat b { font-size:18px; font-weight:650; letter-spacing:-.01em; }
+  .stat b.sm { font-size:13px; font-weight:600; }
+  /* legend */
+  #legend { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; }
+  .chip { display:flex; align-items:center; gap:7px; font-size:12px; cursor:pointer; user-select:none; padding:4px 11px; border-radius:99px; background:var(--soft); transition:.15s; }
+  .chip:hover { background:var(--accent-soft); }
+  .chip.off { opacity:.4; } .chip.off i { background:var(--muted) !important; }
+  .chip i { width:8px; height:8px; border-radius:50%; display:inline-block; }
+  /* toolbar */
+  #toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:12px; }
+  #toolbar button { background:var(--soft); color:var(--ink); padding:6px 12px; font-size:12px; border-radius:8px; }
+  #toolbar button:hover { background:var(--accent-soft); color:var(--accent); }
+  #range { font-size:12px; color:var(--muted); margin-left:8px; }
+  #hint { font-size:11px; color:var(--muted); margin-left:auto; opacity:.8; }
   /* timeline */
-  #toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
-  #toolbar button { background:#fff; color:var(--ink); border:1px solid var(--line); padding:5px 11px; font-size:12px; }
-  #toolbar button:hover { border-color:var(--accent); color:var(--accent); }
-  #range { font-size:12px; color:var(--muted); margin-left:6px; }
-  #hint { font-size:12px; color:var(--muted); margin-left:auto; }
   #chart { overflow-x:auto; }
   .tl { position:relative; min-width:900px; user-select:none; }
   .rowx { display:grid; grid-template-columns:92px 270px 1fr; }
-  .axis .ticks { position:relative; height:26px; border-bottom:1px solid #c9d0db; }
-  .axis .ticks span { position:absolute; bottom:4px; transform:translateX(-50%); font-size:11px; color:var(--muted); white-space:nowrap; }
-  .axis .hd { font-size:11px; color:var(--muted); align-self:end; padding:0 8px 4px 0; text-align:right; }
-  .dcell { font-weight:600; font-size:13px; padding:6px 10px 0 0; text-align:right; }
-  .lname { font-size:12px; padding:0 8px; display:flex; align-items:center; gap:6px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; border-right:1px solid var(--line); }
-  .lname i { width:9px; height:9px; border-radius:2px; flex:none; }
+  .axis .ticks { position:relative; height:28px; border-bottom:1px solid var(--line); }
+  .axis .ticks span { position:absolute; bottom:6px; transform:translateX(-50%); font-size:11px; color:var(--muted); white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .axis .hd { font-size:11px; color:var(--muted); align-self:end; padding:0 8px 6px 0; text-align:right; text-transform:uppercase; letter-spacing:.06em; }
+  .dcell { font-weight:600; font-size:12px; padding:8px 12px 0 0; text-align:right; color:var(--ink); font-variant-numeric:tabular-nums; }
+  .lname { font-size:12px; padding:0 10px; display:flex; align-items:center; gap:8px; overflow:hidden; white-space:nowrap; }
+  .lname i { width:8px; height:8px; border-radius:50%; flex:none; }
   .lname span { overflow:hidden; text-overflow:ellipsis; }
-  .lane-row .dcell, .lane-row .lname, .lane-row .ltrack { border-bottom:1px solid #f0f2f6; }
-  .lane-row.first .dcell, .lane-row.first .lname, .lane-row.first .ltrack { border-top:2px solid #c9d0db; }
+  .lane-row .dcell, .lane-row .lname, .lane-row .ltrack { border-bottom:1px solid var(--soft); }
+  .lane-row.first .dcell, .lane-row.first .lname, .lane-row.first .ltrack { border-top:1px solid var(--line); }
   .ltrack { position:relative; cursor:crosshair; }
-  .grid { position:absolute; left:362px; right:0; top:26px; bottom:0; pointer-events:none; }
-  .gl { position:absolute; top:0; bottom:0; width:1px; background:#e6eaf0; }
-  .sel { position:absolute; top:0; bottom:0; background:rgba(47,111,237,.15); border:1px solid var(--accent); display:none; }
-  .bar { position:absolute; height:14px; min-width:3px; border-radius:3px; cursor:pointer; z-index:2; }
-  .bar:hover { outline:2px solid var(--ink); z-index:3; }
-  .bar.err { box-shadow: inset 0 -3px 0 var(--err); }
-  .created { position:absolute; top:0; bottom:0; width:2px; background:var(--ink); z-index:1; opacity:.8; pointer-events:none; }
-  .createdlab { position:absolute; top:-1px; font-size:10px; background:var(--ink); color:#fff; padding:0 4px; border-radius:2px; z-index:4; white-space:nowrap; transform:translateX(-50%); pointer-events:none; }
-  #tip { position:fixed; pointer-events:none; background:#1c2430; color:#fff; padding:8px 10px; border-radius:6px; font-size:12px; display:none; z-index:50; max-width:420px; }
-  #tip b { color:#fff; } #tip div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .grid { position:absolute; left:362px; right:0; top:28px; bottom:0; pointer-events:none; }
+  .gl { position:absolute; top:0; bottom:0; width:1px; background:var(--soft); }
+  .sel { position:absolute; top:0; bottom:0; background:var(--accent-soft); border:1px solid var(--accent); border-radius:4px; display:none; opacity:.8; }
+  .bar { position:absolute; height:16px; min-width:4px; border-radius:6px; cursor:pointer; z-index:2; transition:transform .12s, filter .12s; }
+  .bar:hover { filter:brightness(1.12); transform:scaleY(1.2); z-index:3; box-shadow:0 4px 12px -2px rgba(0,0,0,.3); }
+  .bar.err { box-shadow:inset 0 -3px 0 var(--err); }
+  .created { position:absolute; top:0; bottom:0; width:0; border-left:2px dashed var(--accent); z-index:1; opacity:.7; pointer-events:none; }
+  .createdlab { position:absolute; top:1px; font-size:10px; font-weight:600; background:var(--accent); color:#fff; padding:1px 7px; border-radius:99px; z-index:4; white-space:nowrap; transform:translateX(-50%); pointer-events:none; }
+  #tip { position:fixed; pointer-events:none; background:#151a27; color:#e8ebf5; padding:10px 12px; border-radius:10px; font-size:12px; display:none; z-index:50; max-width:420px; box-shadow:0 12px 32px -8px rgba(0,0,0,.45); line-height:1.6; }
+  #tip b { color:#fff; font-size:13px; } #tip div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   /* logs panel */
   #panel { margin-top:16px; display:none; }
-  #panel h2 { font-size:15px; margin:0 0 4px; }
-  #panel .meta { color:var(--muted); font-size:12px; margin-bottom:8px; word-break:break-all; }
-  #logs { max-height:460px; overflow:auto; border:1px solid var(--line); border-radius:6px; font:12px/1.45 ui-monospace, Menlo, Consolas, monospace; background:#fbfcfd; }
-  .ll { display:grid; grid-template-columns:200px 56px 1fr; gap:8px; padding:3px 8px; border-bottom:1px solid #eef1f5; }
-  .ll .t { color:var(--muted); } .ll .m { white-space:pre-wrap; word-break:break-word; }
-  .ll .lv-ERROR { color:var(--err); font-weight:700; } .ll .lv-WARN { color:#b7791f; font-weight:700; }
-  #more { margin-top:8px; background:#fff; color:var(--accent); border:1px solid var(--accent); }
-  #panelHead { display:flex; align-items:flex-start; gap:10px; }
+  #panelHead { display:flex; align-items:flex-start; gap:10px; margin-bottom:12px; }
   #panelHead > div { flex:1; min-width:0; }
-  #expand { background:#fff; color:var(--ink); border:1px solid var(--line); padding:6px 8px; line-height:0; flex:none; }
-  #expand:hover { border-color:var(--accent); color:var(--accent); }
-  #expand svg { width:18px; height:18px; }
+  #panel h2 { font-size:15px; font-weight:650; margin:0 0 4px; }
+  #panel .meta { color:var(--muted); font-size:12px; word-break:break-all; white-space:pre-line; }
+  #logs { max-height:460px; overflow:auto; border-radius:10px; font:12px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; background:var(--logbg); color:var(--logink); }
+  .ll { display:grid; grid-template-columns:190px 52px 1fr; gap:10px; padding:3px 12px; border-bottom:1px solid var(--logline); }
+  .ll:hover { background:var(--logline); }
+  .ll .t { color:var(--logmuted); } .ll .m { white-space:pre-wrap; word-break:break-word; }
+  .ll .lv-ERROR { color:#ff6b70; font-weight:700; } .ll .lv-WARN { color:#f0b429; font-weight:700; } .ll .lv-INFO { color:#6fa8ff; }
+  #more { margin-top:12px; background:var(--accent-soft); color:var(--accent); padding:8px 16px; }
+  #expand { background:var(--soft); color:var(--ink); padding:7px 8px; line-height:0; flex:none; }
+  #expand:hover { background:var(--accent-soft); color:var(--accent); }
+  #expand svg { width:17px; height:17px; }
   #expand .ico-collapse { display:none; }
-  #panel.full { position:fixed; inset:12px; z-index:100; margin:0; display:flex !important; flex-direction:column; box-shadow:0 0 0 100vmax rgba(20,28,40,.55), 0 10px 40px rgba(0,0,0,.35); }
+  #panel.full { position:fixed; inset:16px; z-index:100; margin:0; display:flex !important; flex-direction:column; box-shadow:0 0 0 100vmax rgba(8,10,18,.6), 0 20px 60px rgba(0,0,0,.4); }
   #panel.full #logs { flex:1; max-height:none; min-height:0; }
   #panel.full #expand .ico-expand { display:none; }
   #panel.full #expand .ico-collapse { display:block; }
-  .empty { color:var(--muted); padding:20px; text-align:center; }
+  .empty { color:var(--muted); padding:28px; text-align:center; }
+  #logs .empty { color:var(--logmuted); }
 </style>
 </head>
 <body>
+<div class="wrap">
 <header>
-  <h1>User Journey Timeline</h1>
-  <label>User UUID <input id="uuid" placeholder="b06155b1-f2c3-4234-bf1a-94fe2a196b9c" autofocus></label>
-  <label>Window hours (optional) <input id="win" type="number" min="1" max="720" placeholder="server default"></label>
-  <button id="go">Load timeline</button>
+  <div class="brand">
+    <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 7h9M8 12h12M4 17h7"/></svg></div>
+    <h1>User Journey</h1>
+  </div>
+  <div class="search">
+    <input id="uuid" placeholder="Paste a user UUID…" autofocus spellcheck="false">
+    <input id="win" type="number" min="1" max="720" placeholder="Window (hours)">
+    <button id="go">Load timeline</button>
+  </div>
 </header>
 <main>
-  <div id="loader">
+  <div class="card" id="loader">
     <div class="spin"></div>
-    <div class="lt"><div id="lmsg">Starting…</div><div id="lsub">Downloading and searching logs can take a minute the first time for a user. Later lookups are much faster.</div>
+    <div class="lt"><div id="lmsg">Starting…</div><div id="lsub">Downloading and searching logs can take a minute.</div>
       <div class="pbar"><i id="lfill" class="ind"></i></div></div>
     <div id="lel">0s</div>
   </div>
   <div id="status"></div>
+  <div id="welcome"><b>Trace a user across services</b>Enter a UUID above to see which services ran, when, and open their logs.</div>
+  <div id="stats"></div>
   <div class="card" id="chartCard" style="display:none">
     <div id="legend"></div>
     <div id="toolbar">
-      <button id="bFit">Fit to data</button><button id="bIn">Zoom in +</button><button id="bOut">Zoom out −</button><button id="bDay">Full day (24h)</button>
-      <span id="range"></span><span id="hint">Zoom: drag a range · Ctrl/Cmd + scroll · + / − keys · double-click to reset</span>
+      <button id="bFit">Fit</button><button id="bIn">＋</button><button id="bOut">－</button><button id="bDay">24h</button>
+      <span id="range"></span><span id="hint">Drag to zoom · ⌘/Ctrl + scroll · double-click to reset</span>
     </div>
     <div id="chart"></div>
   </div>
@@ -122,6 +162,7 @@
     <button id="more" style="display:none">Load more</button>
   </div>
 </main>
+</div>
 <div id="tip"></div>
 
 <script>
@@ -130,7 +171,7 @@ const DAY = 86400000;
 let EXECS = [], CREATED = null, UUID = "", WIN = "", hidden = new Set(), colors = {};
 
 function colorFor(svc) {
-  if (!colors[svc]) { const i = Object.keys(colors).length; colors[svc] = `hsl(${(i * 137.5) % 360} 62% 48%)`; }
+  if (!colors[svc]) { const i = Object.keys(colors).length; colors[svc] = `hsl(${(i * 137.5) % 360} 60% 55%)`; }
   return colors[svc];
 }
 const pad = n => String(n).padStart(2, "0");
@@ -161,6 +202,10 @@ function startLoader(uuid) {
   poll();
 }
 function stopLoader() { clearInterval(lTimer); clearTimeout(pTimer); $("loader").classList.remove("on"); }
+function showStats(items) {
+  $("stats").style.display = items ? "grid" : "none";
+  $("stats").innerHTML = (items || []).map(([k, v, sm]) => `<div class="stat"><span>${k}</span><b${sm ? ' class="sm"' : ""}>${v}</b></div>`).join("");
+}
 function setStatus(msg, err) { $("status").textContent = msg; $("status").className = err ? "error" : ""; }
 
 async function load() {
@@ -168,7 +213,7 @@ async function load() {
   if (!UUID) return setStatus("Enter a user UUID.", true);
   const q = WIN ? `?window_hours=${encodeURIComponent(WIN)}` : "";
   $("go").disabled = true; setFull(false); $("panel").style.display = "none"; $("chartCard").style.display = "none";
-  setStatus(""); startLoader(UUID);
+  setStatus(""); showStats(null); $("welcome").style.display = "none"; startLoader(UUID);
   try {
     const [execs, tl] = await Promise.all([
       api(`/api/users/${encodeURIComponent(UUID)}/executions${q}`),
@@ -178,9 +223,10 @@ async function load() {
     CREATED = Date.parse(tl.created_on);
     hidden = new Set(); colors = {}; fitDomain();
     history.replaceState(null, "", `?uuid=${UUID}${WIN ? "&window=" + WIN : ""}`);
-    setStatus(`createdOn ${tl.created_on.replace("+00:00", "Z")} · window ${tl.window_hours}h · ${EXECS.length} executions · ${tl.services.length} services · ${tl.total_logs} log lines (times shown in UTC)`);
+    showStats([["Created on (UTC)", tl.created_on.replace("+00:00", "Z").replace("T", " "), 1], ["Window", tl.window_hours + " h"],
+      ["Services", tl.services.length], ["Executions", EXECS.length], ["Log lines", tl.total_logs.toLocaleString()]]);
     render();
-  } catch (e) { setStatus(e.message, true); }
+  } catch (e) { setStatus(e.message, true); $("welcome").style.display = "block"; }
   finally { stopLoader(); $("go").disabled = false; }
 }
 
