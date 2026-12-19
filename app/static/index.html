@@ -185,23 +185,20 @@ async function api(path) {
   if (!r.ok) { let d = r.statusText; try { d = (await r.json()).detail || d; } catch {} throw new Error(`${r.status}: ${d}`); }
   return r.json();
 }
-let lt0 = 0, lTimer = null, pTimer = null;
+let lt0 = 0, lTimer = null, es = null;
 function startLoader(uuid) {
   lt0 = Date.now(); $("loader").classList.add("on"); $("lmsg").textContent = "Starting…"; $("lel").textContent = "0s";
   $("lfill").className = "ind"; $("lfill").style.width = "30%";
   lTimer = setInterval(() => { const sec = Math.floor((Date.now() - lt0) / 1000); $("lel").textContent = sec < 60 ? sec + "s" : `${Math.floor(sec/60)}m ${sec%60}s`; }, 500);
-  const poll = async () => {
-    try {
-      const p = await (await fetch(`/api/users/${encodeURIComponent(uuid)}/progress`)).json();
-      if (p.message) $("lmsg").textContent = p.message;
-      if (p.total) { $("lfill").className = ""; $("lfill").style.width = Math.round(p.done / p.total * 100) + "%"; }
-      else { $("lfill").className = "ind"; $("lfill").style.width = "30%"; }
-    } catch {}
-    pTimer = setTimeout(poll, 600);
-  };
-  poll();
+  es = new EventSource(`/api/users/${encodeURIComponent(uuid)}/progress/stream`);   // Server-Sent Events
+  es.addEventListener("progress", ev => {
+    const p = JSON.parse(ev.data);
+    if (p.message) $("lmsg").textContent = p.message;
+    if (p.total) { $("lfill").className = ""; $("lfill").style.width = Math.round(p.done / p.total * 100) + "%"; }
+    else { $("lfill").className = "ind"; $("lfill").style.width = "30%"; }
+  });
 }
-function stopLoader() { clearInterval(lTimer); clearTimeout(pTimer); $("loader").classList.remove("on"); }
+function stopLoader() { clearInterval(lTimer); if (es) { es.close(); es = null; } $("loader").classList.remove("on"); }
 function showStats(items) {
   $("stats").style.display = items ? "grid" : "none";
   $("stats").innerHTML = (items || []).map(([k, v, sm]) => `<div class="stat"><span>${k}</span><b${sm ? ' class="sm"' : ""}>${v}</b></div>`).join("");

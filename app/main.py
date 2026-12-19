@@ -1,10 +1,11 @@
 import asyncio
+import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, StreamingResponse
 from pathlib import Path
 
 from .config import get_settings
@@ -70,6 +71,27 @@ async def _load(uuid: str, window_hours: int | None):
 @app.get("/", include_in_schema=False)
 def index():
     return FileResponse(Path(__file__).parent / "static" / "index.html")
+
+
+@app.get("/api/users/{uuid}/progress/stream")
+async def progress_stream(uuid: str, request: Request):
+    """Server-Sent Events: pushes a `progress` event whenever the scan status changes.
+    The client closes the stream when it has its result."""
+    async def gen():
+        last = None
+        idle = 0
+        while not await request.is_disconnected():
+            cur = _progress.get(uuid, {"message": "Starting…", "done": None, "total": None, "finished": False})
+            if cur != last:
+                last, idle = dict(cur), 0
+                yield f"event: progress\ndata: {json.dumps(cur)}\n\n"
+            else:
+                idle += 1
+                if idle % 50 == 0:   # keep-alive comment every ~15s so proxies don't drop the stream
+                    yield ": ping\n\n"
+            await asyncio.sleep(0.3)
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/api/users/{uuid}/progress")
