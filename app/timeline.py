@@ -1,5 +1,4 @@
 from collections import defaultdict
-from dataclasses import asdict
 
 from .s3_logs import LogLine
 
@@ -51,8 +50,9 @@ def build_timeline(lines: list[LogLine]) -> dict:
 
 
 def line_to_dict(l: LogLine) -> dict:
-    d = asdict(l)
+    d = dict(l.__dict__)  # flat dataclass: much cheaper than dataclasses.asdict (deep copy)
     d["timestamp"] = l.timestamp.isoformat()
+    d.pop("raw", None)  # only needed for downloads; keeps API payloads small
     return d
 
 

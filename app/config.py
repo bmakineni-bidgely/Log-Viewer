@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     nsm_disagg_components: str = ""    # set in .env (NSM_DISAGG_COMPONENTS)
     default_window_hours: int = 24
     max_workers: int = 16
+    # parallel parts per large S3 file (1 = single stream per file). Pool = max_workers * this.
+    download_threads: int = 4
     execution_gap_seconds: int = 300
     # "component:hours,component:hours" -> look this many hours BEFORE createdOn for that component
     component_lookback_hours: str = ""  # set in .env (COMPONENT_LOOKBACK_HOURS)

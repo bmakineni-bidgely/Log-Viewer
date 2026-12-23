@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from .config import Settings
+from .http import get_http
 
 log = logging.getLogger("userjourney.gateways")
 HID = 1
@@ -40,8 +41,7 @@ async def select_components(settings: Settings, uuid: str) -> ComponentSelection
     value = f"{settings.auth_scheme} {token}".strip() if settings.auth_scheme else token
     log.info("GET %s", url)
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.get(url, headers={settings.auth_header: value})
+        resp = await get_http().get(url, headers={settings.auth_header: value})
         resp.raise_for_status()
         data = resp.json()
     except (httpx.HTTPError, ValueError) as e:

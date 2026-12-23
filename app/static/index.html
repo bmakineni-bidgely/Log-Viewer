@@ -93,6 +93,12 @@
   .bar.err { box-shadow:inset 0 -3px 0 var(--err); }
   .created { position:absolute; top:0; bottom:0; width:0; border-left:2px dashed var(--accent); z-index:1; opacity:.7; pointer-events:none; }
   .createdlab { position:absolute; top:1px; font-size:10px; font-weight:600; background:var(--accent); color:#fff; padding:1px 7px; border-radius:99px; z-index:4; white-space:nowrap; transform:translateX(-50%); pointer-events:none; }
+  .links { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; z-index:3; overflow:visible; }
+  .links path { fill:none; stroke:var(--ink); stroke-width:1; opacity:.4; transition:opacity .12s, stroke-width .12s; }
+  .links marker path { fill:var(--ink); stroke:none; opacity:.55; }
+  .links.dim path.lk { opacity:.1; }
+  .links path.lk.hot { opacity:.95; stroke-width:1.6; stroke:var(--accent); }
+  #toolbar label { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); cursor:pointer; margin-left:8px; }
   #tip { position:fixed; pointer-events:none; background:#151a27; color:#e8ebf5; padding:10px 12px; border-radius:10px; font-size:12px; display:none; z-index:50; max-width:420px; box-shadow:0 12px 32px -8px rgba(0,0,0,.45); line-height:1.6; }
   #tip b { color:#fff; font-size:13px; } #tip div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   /* logs panel */
@@ -108,6 +114,9 @@
   .ll .lv-ERROR { color:#ff6b70; font-weight:700; } .ll .lv-WARN { color:#f0b429; font-weight:700; } .ll .lv-INFO { color:#6fa8ff; }
   #more { margin-top:12px; background:var(--accent-soft); color:var(--accent); padding:8px 16px; }
   #expand { background:var(--soft); color:var(--ink); padding:7px 8px; line-height:0; flex:none; }
+  #download { background:var(--soft); color:var(--ink); padding:7px 8px; line-height:0; flex:none; text-decoration:none; border-radius:8px; }
+  #download:hover { background:var(--accent-soft); color:var(--accent); }
+  #download svg { width:17px; height:17px; }
   #expand:hover { background:var(--accent-soft); color:var(--accent); }
   #expand svg { width:17px; height:17px; }
   #expand .ico-collapse { display:none; }
@@ -146,13 +155,16 @@
     <div id="legend"></div>
     <div id="toolbar">
       <button id="bFit">Fit</button><button id="bIn">＋</button><button id="bOut">－</button><button id="bDay">24h</button>
-      <span id="range"></span><span id="hint">Drag to zoom · ⌘/Ctrl + scroll · double-click to reset</span>
+      <label title="Thin arrows connect executions that share a triggerId (trace) across services"><input type="checkbox" id="showLinks" checked>Arrows</label><span id="range"></span><span id="hint">Drag to zoom · ⌘/Ctrl + scroll · double-click to reset</span>
     </div>
     <div id="chart"></div>
   </div>
   <div class="card" id="panel">
     <div id="panelHead">
       <div><h2 id="pTitle"></h2><div class="meta" id="pMeta"></div></div>
+      <a id="download" title="Download these logs exactly as stored in S3" aria-label="Download logs" download>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>
+      </a>
       <button id="expand" title="Expand to full screen (Esc to close)" aria-label="Expand logs">
         <svg class="ico-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
         <svg class="ico-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
@@ -317,7 +329,45 @@ function render() {
   html += "</div>";
   $("chart").innerHTML = html;
   $("chartCard").style.display = "block";
+  drawLinks();
 }
+
+/* ---------- arrows: all executions sharing a triggerId are chained in time order ---------- */
+function linkEdges() {
+  const byTrace = {};
+  EXECS.forEach((e, i) => { if (e.traceId) (byTrace[e.traceId] = byTrace[e.traceId] || []).push(i); });
+  const edges = [];
+  for (const ids of Object.values(byTrace)) {
+    ids.sort((a, b) => EXECS[a].s - EXECS[b].s);
+    for (let k = 1; k < ids.length; k++) edges.push([ids[k - 1], ids[k]]);   // chain every execution of the trace in time order
+  }
+  return edges;
+}
+function drawLinks() {
+  const tl = $("chart").querySelector(".tl"); if (!tl || !$("showLinks").checked) return;
+  const T = tl.getBoundingClientRect(), G = tl.querySelector(".grid").getBoundingClientRect();
+  const firstBar = {}; tl.querySelectorAll(".bar").forEach(b => { if (!(b.dataset.i in firstBar)) firstBar[b.dataset.i] = b; });
+  let paths = "";
+  for (const [a, b] of linkEdges()) {
+    const A = firstBar[a], B = firstBar[b]; if (!A || !B) continue;
+    const ra = A.getBoundingClientRect(), rb = B.getBoundingClientRect();
+    const x1 = ra.right - T.left, y1 = ra.top + ra.height / 2 - T.top, x2 = Math.max(rb.left - T.left, x1 + 4), y2 = rb.top + rb.height / 2 - T.top;
+    const dx = Math.max(14, Math.min(60, (x2 - x1) / 2));
+    paths += `<path class="lk" data-a="${a}" data-b="${b}" marker-end="url(#ah)" d="M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}"/>`;
+  }
+  const gl = G.left - T.left;
+  tl.insertAdjacentHTML("beforeend", `<svg class="links"><defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker>
+    <clipPath id="gc"><rect x="${gl}" y="0" width="${G.width}" height="${T.height}"/></clipPath></defs><g clip-path="url(#gc)">${paths}</g></svg>`);
+}
+function hotLinks(i) {
+  const svg = $("chart").querySelector(".links"); if (!svg) return;
+  svg.classList.toggle("dim", i != null);
+  svg.querySelectorAll("path.lk").forEach(p => p.classList.toggle("hot", i != null && (p.dataset.a == i || p.dataset.b == i)));
+}
+$("showLinks").onchange = () => render();
+$("chart").addEventListener("mouseover", ev => { const b = ev.target.closest(".bar"); hotLinks(b ? b.dataset.i : null); });
+$("chart").addEventListener("mouseleave", () => hotLinks(null));
+addEventListener("resize", () => { if (EXECS.length) render(); });
 
 /* drag-to-zoom */
 let brush = null;
@@ -383,6 +433,9 @@ function openLogs(e) {
   $("pTitle").textContent = `${e.service} — ${hhmmss(e.s)} → ${hhmmss(e.e)} UTC (${fmtDur(e.timeTaken)})`;
   const files = (e.processedFiles || []).length ? `Processed file(s): ${e.processedFiles.join(", ")}\n` : "";
   $("pMeta").innerText = `${files}Log files: ${(e.logFiles || []).join(", ")}`;
+  const dp = new URLSearchParams({ start: new Date(e.s).toISOString(), end: new Date(e.e).toISOString() });
+  if (e.pod) dp.set("pod", e.pod); if (e.traceId) dp.set("trace_id", e.traceId); if (WIN) dp.set("window_hours", WIN);
+  $("download").href = `/api/users/${encodeURIComponent(UUID)}/services/${encodeURIComponent(e.service)}/logs/download?${dp}`;
   $("panel").scrollIntoView({ behavior: "smooth" });
   loadMore();
 }

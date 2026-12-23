@@ -6,14 +6,17 @@ import re
 import shutil
 import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import boto3
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
 
 from .config import Settings
@@ -40,6 +43,7 @@ class LogLine:
     processed_bucket: str | None
     processed_file: str | None
     matched_by: str  # "uuid" (line mentions the user) | "trace" (same triggerId, other lines)
+    raw: str = ""    # the row exactly as stored in the S3 parquet file (used for downloads)
 
 
 def _split_s3(path: str) -> tuple[str, str]:
@@ -48,9 +52,25 @@ def _split_s3(path: str) -> tuple[str, str]:
     return bucket, prefix.rstrip("/") + "/"
 
 
+@lru_cache(maxsize=4)
+def _make_client(profile: str | None, region: str | None, pool_size: int):
+    session = boto3.Session(profile_name=profile, region_name=region)
+    return session.client("s3", config=Config(max_pool_connections=pool_size))
+
+
 def _client(settings: Settings):
-    session = boto3.Session(profile_name=settings.aws_profile, region_name=settings.aws_region)
-    return session.client("s3", config=Config(max_pool_connections=settings.max_workers * 2))
+    """One shared client (thread-safe) instead of a new Session per request: Session creation
+    loads botocore's data files and costs ~100ms+. Pool = one connection per worker."""
+    return _make_client(settings.aws_profile, settings.aws_region,
+                        settings.max_workers * max(1, settings.download_threads) + 4)
+
+
+def _transfer_config(settings: Settings) -> TransferConfig:
+    """Large files are fetched in parallel parts, but bounded: download_file's default is 10
+    threads per call, which with N workers overflows the connection pool. Here the pool is
+    sized max_workers * download_threads, so it can never run dry."""
+    n = max(1, settings.download_threads)
+    return TransferConfig(max_concurrency=n, use_threads=n > 1)
 
 
 def hour_partitions(start: datetime, end: datetime) -> list[str]:
@@ -82,7 +102,7 @@ _dl_locks: dict[str, threading.Lock] = {}
 _dl_guard = threading.Lock()
 
 
-def _download(client, bucket: str, key: str, root: Path) -> Path:
+def _download(client, bucket: str, key: str, root: Path, transfer: TransferConfig) -> Path:
     """Download one S3 object under `root` exactly once, even when several requests need the
     same file at the same time (others wait, then reuse it). Atomic: no half-written files."""
     path = root / bucket / key
@@ -95,7 +115,7 @@ def _download(client, bucket: str, key: str, root: Path) -> Path:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.part")
             try:
-                client.download_file(bucket, key, str(tmp))
+                client.download_file(bucket, key, str(tmp), Config=transfer)
                 tmp.replace(path)
             finally:
                 tmp.unlink(missing_ok=True)
@@ -112,13 +132,14 @@ def _make_line(raw: str, comp: str, fname: str, s3_uri: str, user_uuid: str, mat
     """
     ts = pod = None
     text = raw
-    try:
-        d = json.loads(raw)
-        if isinstance(d, dict) and "date" in d:
-            ts = datetime.fromisoformat(d["date"].replace("Z", "+00:00")).astimezone(timezone.utc)
-            text, pod = d.get("log", "").rstrip("\n"), d.get("pod_name", "")
-    except (ValueError, TypeError, AttributeError):
-        pass
+    if raw.lstrip()[:1] == "{":  # only JSON rows; avoids an exception per raw log4j line
+        try:
+            d = json.loads(raw)
+            if isinstance(d, dict) and "date" in d:
+                ts = datetime.fromisoformat(d["date"].replace("Z", "+00:00")).astimezone(timezone.utc)
+                text, pod = d.get("log", "").rstrip("\n"), d.get("pod_name", "")
+        except (ValueError, TypeError, AttributeError):
+            pass
     if ts is None:
         text = raw.strip("\n")
         m = _TS_RE.search(text[:400])
@@ -130,12 +151,23 @@ def _make_line(raw: str, comp: str, fname: str, s3_uri: str, user_uuid: str, mat
         pod = text.split(" ", 1)[0]  # %h = host/ip of the VM
     p = parse_line(text, user_uuid, comp)
     return LogLine(ts, comp, pod or "", fname, text, p.level, p.logger, p.thread, p.message,
-                   p.trigger_id, p.trigger_name, s3_uri, p.bucket, p.utility_file or p.chunk_file, matched_by)
+                   p.trigger_id, p.trigger_name, s3_uri, p.bucket, p.utility_file or p.chunk_file, matched_by, raw)
 
 
-def _search(path: Path, pattern: str) -> list[str]:
-    col = pq.read_table(path).column(0)  # single "log" column holding a JSON document
-    return col.filter(pc.match_substring_regex(col, pattern, ignore_case=True)).to_pylist()
+def _search(path: Path, pattern: str, regex: bool = True) -> list[str]:
+    """Rows of the file's single "log" column matching `pattern` (case-insensitive).
+    regex=False does a plain substring match, which is much cheaper than the regex engine.
+    Streams record batches so memory stays flat however large the file is."""
+    pf = pq.ParquetFile(path, memory_map=True)
+    out: list[str] = []
+    for batch in pf.iter_batches(batch_size=65536, columns=[pf.schema_arrow.names[0]]):
+        col = batch.column(0)
+        if regex:
+            mask = pc.match_substring_regex(col, pattern, ignore_case=True)
+        else:
+            mask = pc.match_substring(col, pattern, ignore_case=True)
+        out.extend(col.filter(mask).to_pylist())
+    return out
 
 
 def fetch_logs(settings: Settings, uuid: str, start: datetime, end: datetime,
@@ -185,32 +217,51 @@ def fetch_logs(settings: Settings, uuid: str, start: datetime, end: datetime,
 
 def _scan(settings, client, bucket, base, uuid, end, end_limit, comps, comp_start, parts_for,
           list_keys, workdir, progress) -> list[LogLine]:
-    parts = sorted({p for c in comps for p in parts_for[c]})
+    t0 = time.monotonic()
+    transfer = _transfer_config(settings)
     with ThreadPoolExecutor(settings.max_workers) as pool:
         combos = [(c, p) for c in comps for p in parts_for[c]]
-        files = [k for ks in pool.map(list_keys, combos) for k in ks]
+        lock = threading.Lock()
+        stats = {"files": 0, "done": 0}
+
+        def fetch_and_search(f):
+            """Download one file, then run the uuid search on it right away, so CPU work on
+            finished files overlaps with the downloads still in flight."""
+            path = _download(client, bucket, f[0], workdir, transfer)
+            raws = _search(path, uuid, regex=False)
+            with lock:
+                stats["done"] += 1
+                if stats["done"] % 5 == 0 or stats["done"] == stats["files"]:
+                    progress(f"Downloading & searching log files ({stats['done']} / {stats['files']})…",
+                             stats["done"], stats["files"])
+            return f, path, raws
+
+        # Listing and downloading are pipelined: a file starts downloading as soon as its
+        # prefix has been listed instead of after all ~hundreds of list calls are done.
+        list_futs = [pool.submit(list_keys, c) for c in combos]
+        work = []
+        for n, lf in enumerate(as_completed(list_futs), 1):
+            for f in lf.result():
+                with lock:
+                    stats["files"] += 1
+                work.append(pool.submit(fetch_and_search, f))
+            if n % 20 == 0 or n == len(combos):
+                progress(f"Listing log files in S3 ({n} / {len(combos)} folders, "
+                         f"{stats['files']} files found)…")
+        results = [w.result() for w in work]
+        files = [r[0] for r in results]
+        paths = [r[1] for r in results]
+        pass1 = [r[2] for r in results]
         per_comp: dict[str, int] = {}
         for _, c in files:
             per_comp[c] = per_comp.get(c, 0) + 1
-        log.info("listed %d parquet files; components with files: %d/%d", len(files), len(per_comp), len(comps))
+        log.info("listed+downloaded+searched %d parquet files in %.1fs; components with files: %d/%d",
+                 len(files), time.monotonic() - t0, len(per_comp), len(comps))
         log.info("files per component: %s", per_comp)
         log.info("components with NO files in window: %s", [c for c in comps if c not in per_comp])
-        n_files, done, lock = len(files), [0], threading.Lock()
-        progress(f"Downloading {n_files} log files from S3…", 0, n_files)
+        progress(f"Searching {len(files)} files for this user's logs…")
 
-        def download(f):
-            path = _download(client, bucket, f[0], workdir)
-            with lock:
-                done[0] += 1
-                if done[0] % 5 == 0 or done[0] == n_files:
-                    progress(f"Downloading log files from S3 ({done[0]} / {n_files})…", done[0], n_files)
-            return path
-
-        paths = list(pool.map(download, files))
-        progress(f"Searching {n_files} files for this user's logs…")
-
-        # Pass 1: lines mentioning the user; collect their triggerIds (the trace ids)
-        pass1 = list(pool.map(lambda a: _search(a, re.escape(uuid)), paths))
+        # Pass 1 (uuid search) already ran inside the download workers.
         log.info("pass 1 (uuid match): %d raw hits in %d files; per component: %s",
                  sum(len(r) for r in pass1), sum(1 for r in pass1 if r),
                  _count_by_comp(files, pass1))
@@ -243,7 +294,9 @@ def _scan(settings, client, bucket, base, uuid, end, end_limit, comps, comp_star
         # Pass 2: every other line, in any component, carrying one of those triggerIds
         if trace_ids:
             pattern = "|".join(sorted(trace_ids))
+            t2 = time.monotonic()
             pass2 = list(pool.map(lambda a: _search(a, pattern), paths))
+            log.info("pass 2 took %.1fs", time.monotonic() - t2)
             log.info("pass 2 (triggerId match): %d raw hits; per component: %s",
                      sum(len(r) for r in pass2), _count_by_comp(files, pass2))
             for (key, comp), raws in zip(files, pass2):

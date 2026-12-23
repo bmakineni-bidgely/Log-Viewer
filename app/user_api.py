@@ -7,6 +7,7 @@ import httpx
 from dateutil import parser as dtparser
 
 from .config import Settings
+from .http import get_http
 
 
 log = logging.getLogger("userjourney.user_api")
@@ -55,8 +56,7 @@ async def fetch_created_on(settings: Settings, uuid: str) -> datetime:
     value = f"{settings.auth_scheme} {token}".strip() if settings.auth_scheme else token
     log.info("GET %s", url)
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.get(url, headers={settings.auth_header: value})
+        resp = await get_http().get(url, headers={settings.auth_header: value})
     except httpx.HTTPError as e:
         raise UserApiError(f"Could not reach user API: {e}") from e
 

@@ -4,11 +4,15 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
+from dataclasses import dataclass, field
+
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pathlib import Path
 
 from .config import get_settings
+from .http import close_http
 from .gateways import ComponentSelection, select_components
 from .s3_logs import LogLine, cleanup_stale_downloads, fetch_logs
 from .timeline import build_executions, build_timeline, line_to_dict
@@ -20,12 +24,41 @@ log = logging.getLogger("userjourney.api")
 app = FastAPI(title="User Journey Logs")
 
 
+class _GZip(GZipMiddleware):
+    """gzip the JSON API (log JSON shrinks ~10x) but never the SSE progress stream."""
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].endswith("/progress/stream"):
+            return await self.app(scope, receive, send)
+        await super().__call__(scope, receive, send)
+
+
+app.add_middleware(_GZip, minimum_size=1024)
+
+
 @app.on_event("startup")
 def _startup_cleanup():
     cleanup_stale_downloads(get_settings())
 
-# (uuid, window_hours) -> (expires_at, created_on, lines, selection)
-_cache: dict[tuple[str, int], tuple[float, datetime, list[LogLine], ComponentSelection]] = {}
+
+@app.on_event("shutdown")
+async def _shutdown():
+    await close_http()
+
+
+@dataclass
+class Entry:
+    expires: float
+    created_on: datetime
+    hours: int
+    lines: list[LogLine]
+    selection: ComponentSelection
+    by_comp: dict[str, list[LogLine]] = field(default_factory=dict)   # index for the logs endpoint
+    timeline: dict | None = None                                       # built once per entry
+    executions: dict[str | None, list[dict]] = field(default_factory=dict)
+
+
+# (uuid, window_hours) -> Entry
+_cache: dict[tuple[str, int], Entry] = {}
 _locks: dict[tuple[str, int], asyncio.Lock] = {}
 _progress: dict[str, dict] = {}   # uuid -> latest status of the scan in flight
 
@@ -35,37 +68,54 @@ def _set_progress(uuid: str, message: str, done: int | None = None, total: int |
 
 
 
-async def _load(uuid: str, window_hours: int | None):
+def _evict_expired() -> None:
+    now = time.time()
+    for k in [k for k, e in _cache.items() if e.expires <= now]:
+        del _cache[k]
+        if not _locks.get(k, asyncio.Lock()).locked():
+            _locks.pop(k, None)
+
+
+async def _load(uuid: str, window_hours: int | None) -> Entry:
     s = get_settings()
     hours = window_hours or s.default_window_hours
     key = (uuid, hours)
+    _evict_expired()
     async with _locks.setdefault(key, asyncio.Lock()):
         hit = _cache.get(key)
-        if hit and hit[0] > time.time():
-            log.info("uuid=%s window=%sh: serving %d lines from in-memory cache", uuid, hours, len(hit[2]))
-            return hit[1], hours, hit[2], hit[3]
-        _set_progress(uuid, "Fetching user details…")
-        try:
-            created_on = await fetch_created_on(s, uuid)
-        except UserNotFound:
+        if hit and hit.expires > time.time():
+            log.info("uuid=%s window=%sh: serving %d lines from in-memory cache", uuid, hours, len(hit.lines))
+            return hit
+        _set_progress(uuid, "Fetching user details and gateways…")
+        # the two upstream calls are independent -> run them concurrently
+        created_res, selection_res = await asyncio.gather(
+            fetch_created_on(s, uuid), select_components(s, uuid), return_exceptions=True)
+        if isinstance(created_res, UserNotFound):
             raise HTTPException(404, f"User {uuid} not found")
-        except UserApiError as e:
-            raise HTTPException(502, str(e))
+        if isinstance(created_res, UserApiError):
+            raise HTTPException(502, str(created_res))
+        if isinstance(created_res, BaseException):
+            raise created_res
+        if isinstance(selection_res, BaseException):
+            raise selection_res
+        created_on, selection = created_res, selection_res
         end = min(created_on + timedelta(hours=hours), datetime.now(timezone.utc))
         log.info("uuid=%s createdOn(UTC)=%s window=%sh -> searching logs from %s to %s",
                  uuid, created_on.isoformat(), hours, created_on.isoformat(), end.isoformat())
         if end <= created_on:
             log.warning("uuid=%s: window is empty (createdOn is in the future?)", uuid)
-        _set_progress(uuid, "Checking the user's gateways to decide which services to scan…")
-        selection = await select_components(s, uuid)
         log.info("uuid=%s scanning %d components: %s", uuid, len(selection.components), selection.components)
         lines = await asyncio.to_thread(fetch_logs, s, uuid, created_on, end, selection.components,
                                     lambda m, d=None, t=None: _set_progress(uuid, m, d, t))
         _set_progress(uuid, "Building timeline…", finished=True)
         log.info("uuid=%s: found %d log lines in %d services", uuid, len(lines),
                  len({l.component for l in lines}))
-        _cache[key] = (time.time() + s.result_ttl_seconds, created_on, lines, selection)
-        return created_on, hours, lines, selection
+        by_comp: dict[str, list[LogLine]] = {}
+        for l in lines:
+            by_comp.setdefault(l.component, []).append(l)
+        entry = Entry(time.time() + s.result_ttl_seconds, created_on, hours, lines, selection, by_comp)
+        _cache[key] = entry
+        return entry
 
 
 @app.get("/", include_in_schema=False)
@@ -107,19 +157,48 @@ def health():
 
 @app.get("/api/users/{uuid}/timeline")
 async def timeline(uuid: str, window_hours: int | None = Query(None, ge=1, le=720)):
-    created_on, hours, lines, selection = await _load(uuid, window_hours)
+    e = await _load(uuid, window_hours)
+    if e.timeline is None:
+        e.timeline = build_timeline(e.lines)
     return {
         "uuid": uuid,
-        "created_on": created_on.isoformat(),
-        "created_on_epoch_ms": int(created_on.timestamp() * 1000),
-        "window_hours": hours,
-        "components_scanned": selection.components,
-        "gateways_contract_start": selection.gateways,
-        "pydisagg_scanned": selection.pydisagg,
-        "nsm_disagg_scanned": selection.nsm_disagg,
-        "total_logs": len(lines),
-        **build_timeline(lines),
+        "created_on": e.created_on.isoformat(),
+        "created_on_epoch_ms": int(e.created_on.timestamp() * 1000),
+        "window_hours": e.hours,
+        "components_scanned": e.selection.components,
+        "gateways_contract_start": e.selection.gateways,
+        "pydisagg_scanned": e.selection.pydisagg,
+        "nsm_disagg_scanned": e.selection.nsm_disagg,
+        "total_logs": len(e.lines),
+        **e.timeline,
     }
+
+
+def _select(e: Entry, service, pod, trace_id, start, end) -> list[LogLine]:
+    return [l for l in e.by_comp.get(service, ()) if (pod is None or l.pod == pod)
+            and (trace_id is None or l.trigger_id == trace_id)
+            and (start is None or l.timestamp >= start) and (end is None or l.timestamp <= end)]
+
+
+@app.get("/api/users/{uuid}/services/{service}/logs/download")
+async def download_logs(
+    uuid: str,
+    service: str,
+    window_hours: int | None = Query(None, ge=1, le=720),
+    pod: str | None = None,
+    trace_id: str | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+):
+    """Same selection as the logs endpoint, as a text file of the rows exactly as stored in S3."""
+    e = await _load(uuid, window_hours)
+    sel = _select(e, service, pod, trace_id, start, end)
+    if not sel:
+        raise HTTPException(404, f"No logs for service {service}")
+    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in f"{service}_{uuid}")
+    body = "".join(l.raw.rstrip("\n") + "\n" for l in sel)
+    return Response(body, media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}.log"'})
 
 
 @app.get("/api/users/{uuid}/services/{service}/logs")
@@ -134,10 +213,8 @@ async def service_logs(
     offset: int = Query(0, ge=0),
     limit: int = Query(1000, ge=1, le=10000),
 ):
-    _, _, lines, _ = await _load(uuid, window_hours)
-    sel = [l for l in lines if l.component == service and (pod is None or l.pod == pod)
-           and (trace_id is None or l.trigger_id == trace_id)
-           and (start is None or l.timestamp >= start) and (end is None or l.timestamp <= end)]
+    e = await _load(uuid, window_hours)
+    sel = _select(e, service, pod, trace_id, start, end)
     if not sel:
         raise HTTPException(404, f"No logs for service {service}")
     return {
@@ -156,7 +233,8 @@ async def executions(
     service: str | None = None,
 ):
     """List of service executions: [{service, startTimestamp, endTimestamp, timeTaken(ms), logFiles}]."""
-    _, _, lines, _ = await _load(uuid, window_hours)
-    if service:
-        lines = [l for l in lines if l.component == service]
-    return build_executions(lines, get_settings().execution_gap_seconds)
+    e = await _load(uuid, window_hours)
+    if service not in e.executions:
+        lines = e.by_comp.get(service, []) if service else e.lines
+        e.executions[service] = build_executions(lines, get_settings().execution_gap_seconds)
+    return e.executions[service]
